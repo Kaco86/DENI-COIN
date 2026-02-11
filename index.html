@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DENI BANK | Secure Layer</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/5.7.2/ethers.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+    <style>
+        :root { --blue: #8247e5; --dark: #0d1117; --card: #161b22; --text: #c9d1d9; --green: #238636; --red: #da3633; }
+        body { background: var(--dark); color: var(--text); font-family: 'Segoe UI', sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; overflow-x: hidden; }
+        .container { background: var(--card); padding: 2rem; border-radius: 15px; border: 1px solid #30363d; text-align: center; width: 360px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); position: relative; z-index: 1; }
+        input { width: 100%; padding: 12px; margin: 8px 0; background: #0d1117; border: 1px solid #30363d; color: white; border-radius: 8px; box-sizing: border-box; text-align: center; }
+        button { width: 100%; padding: 14px; background: var(--blue); color: white; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; margin-top: 10px; }
+        
+        #loader-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(13, 17, 23, 0.9); display: none; flex-direction: column; justify-content: center; align-items: center; z-index: 9999; }
+        .hourglass { display: inline-block; position: relative; width: 80px; height: 80px; border: 32px solid var(--blue); border-color: var(--blue) transparent var(--blue) transparent; border-radius: 50%; animation: hourglass 1.2s infinite; }
+        @keyframes hourglass { 0% { transform: rotate(0); } 50% { transform: rotate(900deg); } 100% { transform: rotate(1800deg); } }
+        #loader-text { margin-top: 15px; font-weight: bold; color: var(--blue); }
+
+        .balance-box { background: rgba(130, 71, 229, 0.1); padding: 20px; border-radius: 10px; margin: 15px 0; border: 1px dashed var(--blue); }
+        .pubkey-badge { background: #0d1117; padding: 10px; border-radius: 5px; font-family: monospace; font-size: 0.65rem; color: var(--blue); word-break: break-all; cursor: pointer; border: 1px solid #30363d; }
+        
+        /* Estilo do Log */
+        .log-section { margin-top: 20px; border-top: 1px solid #30363d; padding-top: 15px; text-align: left; }
+        .log-container { max-height: 120px; overflow-y: auto; font-size: 0.65rem; margin-top: 10px; border: 1px solid #21262d; border-radius: 5px; background: #0d1117; }
+        .log-entry { padding: 6px 10px; border-bottom: 1px solid #21262d; display: flex; justify-content: space-between; }
+        .log-in { color: var(--green); }
+        .log-out { color: var(--red); }
+        
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+
+<div id="loader-overlay">
+    <div class="hourglass"></div>
+    <div id="loader-text">SINCRONIZANDO COFRES...</div>
+</div>
+
+<div class="container" id="login-box">
+    <h2 style="color:var(--blue)">DENI BANK</h2>
+    <input type="password" id="privKey" placeholder="Sua Chave Privada">
+    <button onclick="conectarDeni()">ACESSAR CONTA</button>
+</div>
+
+<div class="container hidden" id="dashboard">
+    <div style="text-align: left; margin-bottom: 15px;">
+        <span style="font-size: 0.6rem; color: #8b949e;">CHAVE PÚBLICA:</span>
+        <div class="pubkey-badge" id="pubKeyDisplay" onclick="copyKey()">...</div>
+    </div>
+
+    <div class="balance-box">
+        <p style="margin:0; font-size:0.8rem;">Saldo Atual</p>
+        <h1 id="balanceDisplay">0.00 DENI</h1>
+    </div>
+
+    <div style="margin-top:20px; border-top: 1px solid #30363d; padding-top:10px">
+        <input type="text" id="destKey" placeholder="Chave Pública do Destino">
+        <input type="number" id="sendAmount" placeholder="Quantia">
+        <button onclick="transferirToken()" style="background:var(--green)">ENVIAR AGORA</button>
+    </div>
+
+    <div class="log-section">
+        <span style="font-size: 0.6rem; color: #8b949e; font-weight: bold;">HISTÓRICO DE TRANSAÇÕES</span>
+        <div class="log-container" id="logContainer">
+            </div>
+    </div>
+
+    <button onclick="ativarSaldoNovo()" style="background:none; border:1px solid #30363d; font-size:0.7rem; color:#8b949e; margin-top:15px">GERAR CARGA (+1000)</button>
+    <button onclick="location.reload()" style="background:#da3633; margin-top:10px">SAIR</button>
+</div>
+
+<script>
+    const CONTRACT_ADDRESS = "0x9ec4f68b6c1292005e874a7d9a6a110f12b54bce";
+    const GATEWAY_URL = "https://script.google.com/macros/s/AKfycbzBRMhTlC0AUqK7t_iZA4qI7w-Ek7Y7kAj20CErv7tKkb4e8u7RqdXTwnG40qo7jR4/exec";
+    const RPC_URL = "https://polygon-rpc.com";
+    const ABI = ["function resolveNetworkMapping(bytes32 _userSecret) external view returns (uint256[4], uint256[4])"];
+
+    let CHAVE_PRIVADA = "";
+    let CHAVE_PUBLICA = "";
+    let SALDO_ATUAL = 0;
+
+    function toggleLoader(show, text = "PROCESSANDO...") {
+        document.getElementById('loader-overlay').style.display = show ? 'flex' : 'none';
+        document.getElementById('loader-text').innerText = text;
+    }
+
+    // Função para adicionar o log visual
+    function registrarLog(tipo, valor, endereco) {
+        const container = document.getElementById('logContainer');
+        const agora = new Date();
+        const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const div = document.createElement('div');
+        div.className = 'log-entry';
+        
+        const classeCor = tipo === 'RECEBIDO' ? 'log-in' : 'log-out';
+        const resumoEnd = endereco.substring(0,6) + "..." + endereco.substring(endereco.length - 4);
+
+        div.innerHTML = `
+            <span>${hora} <b class="${classeCor}">${tipo}</b></span>
+            <span>${valor} DENI</span>
+            <span style="color:#58a6ff">${resumoEnd}</span>
+        `;
+        container.prepend(div);
+    }
+
+    function descriptografarValor(data, priv, pub) {
+        if(!data || data === "EMPTY" || data.includes("<!DOCTYPE")) return 0;
+        try {
+            let bytes = CryptoJS.AES.decrypt(data, priv);
+            let original = bytes.toString(CryptoJS.enc.Utf8);
+            if(!original) {
+                bytes = CryptoJS.AES.decrypt(data, pub);
+                original = bytes.toString(CryptoJS.enc.Utf8);
+            }
+            return parseFloat(original) || 0;
+        } catch(e) { return 0; }
+    }
+
+    async function obterSaldoRemoto(userPubKey, chaveParaDecifrar) {
+        try {
+            const provider = new ethers.providers.JsonRpcProvider(RPC_URL);
+            const contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, provider);
+            const rota = await contract.resolveNetworkMapping(userPubKey);
+            const res = await fetch(`${GATEWAY_URL}?action=read&vaultIndex=${rota[0][0]}&line=${rota[1][0]}&t=${Date.now()}`);
+            const dataEnc = await res.text();
+            return descriptografarValor(dataEnc, chaveParaDecifrar, userPubKey);
+        } catch(e) { return 0; }
+    }
+
+    async function gravarNosCofres(pubKeyAlvo, novoValorTotal, chaveCifra) {
+        const provider = new ethers.providers.JsonRpcProvider(RPC_URL);
+        const contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, provider);
+        const rota = await contract.resolveNetworkMapping(pubKeyAlvo);
+        const cipherText = CryptoJS.AES.encrypt(novoValorTotal.toFixed(2), chaveCifra).toString();
+        const promises = [];
+        for(let i=0; i<4; i++) {
+            const url = `${GATEWAY_URL}?action=write&vaultIndex=${rota[0][i]}&line=${rota[1][i]}&fragment=${encodeURIComponent(cipherText)}`;
+            promises.push(fetch(url, { mode: 'no-cors' }));
+        }
+        await Promise.allSettled(promises);
+    }
+
+    async function conectarDeni() {
+        CHAVE_PRIVADA = document.getElementById('privKey').value;
+        if(!CHAVE_PRIVADA) return;
+        toggleLoader(true, "SINCRONIZANDO COFRES...");
+        CHAVE_PUBLICA = ethers.utils.id(CHAVE_PRIVADA);
+        SALDO_ATUAL = await obterSaldoRemoto(CHAVE_PUBLICA, CHAVE_PRIVADA);
+        
+        document.getElementById('pubKeyDisplay').innerText = CHAVE_PUBLICA;
+        document.getElementById('balanceDisplay').innerText = SALDO_ATUAL.toFixed(2) + " DENI";
+        document.getElementById('login-box').classList.add('hidden');
+        document.getElementById('dashboard').classList.remove('hidden');
+        toggleLoader(false);
+    }
+
+    async function ativarSaldoNovo() {
+        toggleLoader(true, "GERANDO CARGA...");
+        const valorCarga = 1000;
+        const novoValor = SALDO_ATUAL + valorCarga;
+        await gravarNosCofres(CHAVE_PUBLICA, novoValor, CHAVE_PRIVADA);
+        SALDO_ATUAL = novoValor;
+        document.getElementById('balanceDisplay').innerText = SALDO_ATUAL.toFixed(2) + " DENI";
+        registrarLog('RECEBIDO', valorCarga.toFixed(2), 'NETWORK_CHARGE');
+        toggleLoader(false);
+    }
+
+    async function transferirToken() {
+        const dest = document.getElementById('destKey').value;
+        const quantia = parseFloat(document.getElementById('sendAmount').value);
+        if(!dest || isNaN(quantia) || quantia <= 0) return;
+        
+        toggleLoader(true, "TRANSFERINDO...");
+        const saldoDestino = await obterSaldoRemoto(dest, dest);
+        
+        // Atualiza Remetente
+        SALDO_ATUAL -= quantia;
+        await gravarNosCofres(CHAVE_PUBLICA, SALDO_ATUAL, CHAVE_PRIVADA);
+        
+        // Atualiza Destinatário
+        await gravarNosCofres(dest, saldoDestino + quantia, dest);
+        
+        document.getElementById('balanceDisplay').innerText = SALDO_ATUAL.toFixed(2) + " DENI";
+        registrarLog('ENVIADO', quantia.toFixed(2), dest);
+        toggleLoader(false);
+        alert("Transferência Realizada!");
+    }
+
+    function copyKey() {
+        navigator.clipboard.writeText(CHAVE_PUBLICA);
+        alert("Copiado!");
+    }
+</script>
+</body>
+</html>
